@@ -824,19 +824,21 @@ function renderFillConfirm(a,p,bar){
   var miss=E.bigMisses(p.orders,bar), missQ=miss.reduce(function(s,o){return s+o.qty;},0);
   var missHtml=miss.length?'<div class="bd" style="color:var(--danger)">큰수 때문에 못 산 매수가 있어요 : '+esc(miss.map(function(o){return o.label+" "+o.qty+"주 (원래 "+usd(o.orig)+")";}).join(", "))+'. 종가 '+usd(bar.c)+'가 큰수 '+usd(miss[0].price)+'보다 높고 원래 매수가 이하라, 원래 가격에 걸었다면 '+missQ+'주가 체결됐을 거예요. 실제로 산 게 아니면 체크하지 마세요.</div>'+
     '<div class="actions" style="margin-top:0"><button class="btn" data-act="unbig">큰수 없이 원래 가격으로 주문했어요</button></div>':'';
+  // 무매: 체결 확인을 지우고 그날 주문표(+ 칸·큰수)를 다시 띄워 실제로 넣은 대로 맞출 수 있게 한다
+  var sheetBtn=a.type==="INF"&&infSheetOk(a,p)?'<button class="btn ghost" data-act="day-sheet">주문표 다시 보기</button>':'';
   var head='<div class="row spread"><div class="bt">'+dlabel(p.session)+' 체결 확인</div><div class="small num">'+(hasLimit&&bar.o!=null?'시가 '+usd(bar.o)+' · ':'')+'종가 '+usd(bar.c)+' · 고가 '+usd(bar.h)+'</div></div>';
   // 판정된 체결이 없으면 주문 줄을 다 펼치지 않고, 실제로 체결된 게 있을 때만 직접 입력을 열게 한다
   if(!n && !miss.length && !fe.manual)
     return '<div class="banner ok">'+head+
       '<div class="bd">'+(hasLimit?"시세 기준으로":"종가 기준으로")+' 체결된 주문이 없어요.</div>'+
-      '<div class="actions" style="margin-top:0"><button class="btn primary" data-act="apply-fills">체결 없음으로 반영</button><button class="btn" data-act="fills-manual">체결 직접 입력</button></div></div>';
+      '<div class="actions" style="margin-top:0"><button class="btn primary" data-act="apply-fills">체결 없음으로 반영</button><button class="btn" data-act="fills-manual">체결 직접 입력</button>'+sheetBtn+'</div></div>';
   return '<div class="banner ok">'+head+
     '<div class="bd">'+(n?basis+' '+n+'건 체결로 판정했어요. 실제 체결과 다르면 체크와 가격·수량을 고친 뒤 반영하세요.':'실제로 체결된 주문을 체크하고 가격·수량을 고친 뒤 반영하세요.')+
       (p.orders.some(function(o){return o.ext;})?(bar.xh!=null?' 지정가매도는 프리·애프터장 고가 '+usd(bar.xh)+'까지 보고 판정했어요.':' 지정가매도는 프리·애프터장에서도 체결될 수 있는데, 이 날은 시간외 시세가 없어 본장 고가로만 판정했어요.'):'')+'</div>'+
     openHtml+missHtml+
     (noPx?'<div class="bd">시세상 체결 안 된 줄은 체결가 칸이 비어 있어요. 실제로 체결됐다면 증권사 체결가를 넣고 체크하세요.</div>':'')+
     '<div class="fills">'+rows+'</div>'+
-    '<div class="actions" style="margin-top:0"><button class="btn primary" data-act="apply-fills">계좌에 반영</button><button class="btn ghost" data-act="cancel-pending">이 날 체결 없음</button></div></div>';
+    '<div class="actions" style="margin-top:0"><button class="btn primary" data-act="apply-fills">계좌에 반영</button><button class="btn ghost" data-act="cancel-pending">이 날 체결 없음</button>'+sheetBtn+'</div></div>';
 }
 
 function tagOf(o){
@@ -1008,17 +1010,46 @@ function dayNext(a){
 // 반영하거나 '이 날 체결 없음'을 누르면 다음 빠진 날이 이어서 뜬다. 날짜 줄로 기록하는 계좌(lastSession 있음)만.
 // 실행취소로 지웠으면 이 창에서는 같은 날을 다시 띄우지 않는다(날짜 줄로는 계속 기록 가능)
 var dayAutoTried={};
+// 무매: 기록이 빈 지난 장의 주문표를 띄워 둔 계좌 (계좌ID → 날짜). 화면에만 두고 저장하지 않는다.
+// 그날 실제로 넣은 대로(+ 칸·큰수) 맞추고 '이대로 주문 넣었어요'를 누르면 그 주문표로 체결 확인이 뜬다
+var pastSheet={};
+function pastSheetOf(a){
+  var d=a&&a.type==="INF"&&!a.pending?pastSheet[a.id]:null; if(!d) return null;
+  var nx=dayNext(a); if(!nx||nx.d!==d||nx.act!=="day-place"){ delete pastSheet[a.id]; return null; }
+  return infDayPlan(a,d);
+}
 function dayAuto(a){
-  if(!a||a.type!=="INF"||a.pending||!a.lastSession||addMode) return;
+  if(!a||a.type!=="INF"||a.pending||!a.lastSession||addMode||pastSheet[a.id]) return;
   var nx=dayNext(a); if(!nx||nx.act!=="day-place") return;
   var k=a.id+"|"+nx.d; if(dayAutoTried[k]) return; dayAutoTried[k]=1;
   var dp=infDayPlan(a,nx.d); if(!dp) return;
   delete fillEdits[a.id]; delete daySel[a.id];
-  save(a,{pending:pendingOf(dp),events:[]},dlabel(nx.d)+" 주문 넣음 (지난 장)").then(function(){ toast(dlabel(nx.d)+" 기록이 비어 있어 그날 체결 확인을 먼저 띄웠어요. 주문을 안 넣었으면 '이 날 체결 없음'을 누르세요.",6000); render(); }).catch(function(){});
+  save(a,dayOpenPatch(a,dp),dlabel(nx.d)+" 주문 넣음 (지난 장)").then(function(){ toast(dlabel(nx.d)+" 기록이 비어 있어 그날 체결 확인을 먼저 띄웠어요. 주문을 안 넣었으면 '이 날 체결 없음'을 누르세요.",6000); render(); }).catch(function(){});
 }
 // 무매: d 장 주문표 = d 전날까지 종가로 계산한 주문표
+// 매매내역과 연결된 계좌는 매매내역(trades)이 진짜 기록이다. 계좌의 log에 남은 매수·매도 줄은 화면에 안 보이고,
+// 예전 실행취소가 같은 내용 줄(같은 가격 1주 LOC 등)을 하나만 지우고 남긴 것일 수 있어 그날 기록 여부를 log로 보지 않는다
+function infRecorded(a, d){
+  if(a.type==="INF"&&a.linked&&trk.meta) return getTrades().some(function(t){ return (t.usDate||t.date)>=d; });
+  return (a.log||[]).some(function(l){ return l.d>=d&&(l.side==="BUY"||l.side==="SELL"); });
+}
+// 지난 장 체결 확인을 띄울 때: 연결된 계좌의 log에 남은 그날 이후 매수·매도 줄(보이지 않는 찌꺼기)을 같이 지운다
+function dayOpenPatch(a, dp){
+  var patch={pending:pendingOf(dp),events:[]};
+  if(a.type==="INF"&&a.linked&&trk.meta){
+    var stray=function(l){ return l.d>=dp.session&&(l.side==="BUY"||l.side==="SELL"); };
+    if((a.log||[]).some(stray)) patch.log=(a.log||[]).filter(function(l){ return !stray(l); });
+  }
+  return patch;
+}
+// 체결 확인 상자의 '주문표 다시 보기': 주문 기록을 지우면 그날이 다음 기록할 지난 장이 될 때만
+function infSheetOk(a, p){
+  if(a.type!=="INF"||!p||!a.lastSession) return false;
+  var nx=dayNext(Object.assign({},a,{pending:null}));
+  return !!nx&&nx.d===p.session&&nx.act==="day-place";
+}
 function infDayPlan(a, d){
-  if((a.log||[]).some(function(l){ return l.d>=d&&(l.side==="BUY"||l.side==="SELL"); })) return null;
+  if(infRecorded(a,d)) return null;
   var b=bars(a.ticker).filter(function(x){ return x.d<d; }); if(!b.length) return null;
   var p=E.infPlan(a,b); if(!p||!p.orders.length) return null;
   p.session=d; return p;
@@ -1074,7 +1105,9 @@ function slip(a, plan, buyHtml, sellHtml, notes, sum){
 function renderINF(a){
   useRec(a);
   var b=bars(a.ticker), lb=b[b.length-1];
-  var plan=E.infPlan(a,b);
+  var past=pastSheetOf(a);
+  var plan=past||E.infPlan(a,b);
+  if(past) plan.notes=[dlabel(past.session)+" 지난 장 주문표예요. 그날 실제로 넣은 대로 + 칸·큰수를 맞추고 '이대로 주문 넣었어요'를 누르면 이 주문표로 체결 확인이 떠요."].concat(plan.notes||[]);
   a._plan=plan;
   var v=valueOf(a);
   var mode=a.mode==="REVERSE"?"rev":(plan.phase==="처음매수"?"first":(plan.phase==="후반전"?"back":""));
@@ -1637,15 +1670,27 @@ function mergeList(cur, before, after){
   var out=(cur||[]).slice(), bm={}, am={}, conflict=false;
   (before||[]).forEach(function(x){ bm[itemKey(x)]=x; }); (after||[]).forEach(function(x){ am[itemKey(x)]=x; });
   var at=function(k){ for(var i=0;i<out.length;i++) if(itemKey(out[i])===k) return i; return -1; };
+  // 내용이 곧 키인 줄(j:)은 같은 줄이 여러 개일 수 있다(같은 가격에 체결된 1주 LOC 여러 줄 등). 개수로 되돌린다:
+  // 이 작업이 n개 넣었으면 n개를 빼고, n개 뺐으면 n개를 되살린다 (예전에는 하나만 빼서 나머지가 log에 남았다)
+  var cnt=function(l){ var c={}; (l||[]).forEach(function(x){ var k=itemKey(x); if(k.indexOf("j:")===0) c[k]=(c[k]||0)+1; }); return c; };
+  var bc=cnt(before), ac=cnt(after), cc=cnt(out), jk={};
+  Object.keys(bc).concat(Object.keys(ac)).forEach(function(k){ jk[k]=1; });
+  Object.keys(jk).forEach(function(k){
+    var dn=(ac[k]||0)-(bc[k]||0); if(!dn) return;
+    if((cc[k]||0)!==(ac[k]||0)) conflict=true;
+    if(dn>0){ for(var r=0;r<dn;r++){ var i=at(k); if(i<0) break; out.splice(i,1); } }
+    else { for(var r2=0;r2<-dn;r2++) out.unshift(bm[k]); }
+  });
   Object.keys(am).forEach(function(k){
+    if(k.indexOf("j:")===0) return;
     if(bm[k]&&same(bm[k],am[k])) return;
     var i=at(k);
     if(bm[k]){ if(i<0||!same(out[i],am[k])) conflict=true; if(i>=0) out[i]=bm[k]; else out.push(bm[k]); }
     else if(i>=0){ if(!same(out[i],am[k])) conflict=true; out.splice(i,1); }
   });
   Object.keys(bm).forEach(function(k){
-    if(am[k]) return;
-    if(at(k)>=0) conflict=true; else if(k.indexOf("j:")===0) out.unshift(bm[k]); else out.push(bm[k]);
+    if(am[k]||k.indexOf("j:")===0) return;
+    if(at(k)>=0) conflict=true; else out.push(bm[k]);
   });
   return {val:out, conflict:conflict};
 }
@@ -2393,7 +2438,9 @@ document.addEventListener("click", function(ev){
     var p=a._plan;
     if(!p||p.blocked||!p.orders.length) return;
     if(a.type==="INF"&&a.pending&&a.pending.session!==p.session&&barOn(a.ticker,a.pending.session)) return;
-    var pp={pending:pendingOf(p), events:[]};
+    var pastP=a.type==="INF"&&pastSheet[a.id]===p.session;
+    var pp=pastP?dayOpenPatch(a,p):{pending:pendingOf(p), events:[]};
+    delete pastSheet[a.id];
     if(a.type==="VR"){ if(vrOrdered(a)||p.due) return; pp.cycleOrdered=true; pp.pending.cycleOrder=true;
       // 모든 회차: 주문마다 번호(oid)와 넣은 수량(qty0)을 적어 cycleOrders에 남긴다. 체결 기록에 같은 번호를 붙여 잔량을 센다 (vrCarry)
       pp.cycleOrders=vrNumber(pp.pending.orders, pp.pending.placedAt); pp.cycleEdited=false;
@@ -2410,9 +2457,10 @@ document.addEventListener("click", function(ev){
   } else if(act==="day-pick"){
     var pd=b.getAttribute("data-d"), dn=dayNext(a);
     if(dn&&dn.d===pd&&dn.act==="day-place"){
-      var dp=infDayPlan(a,pd); if(!dp) return;
+      // 그날 주문표를 먼저 띄운다. 실제로 넣은 대로 맞추고 '이대로 주문 넣었어요'를 누르면 체결 확인이 뜬다
+      if(!infDayPlan(a,pd)) return;
       delete fillEdits[a.id]; delete daySel[a.id];
-      save(a,{pending:pendingOf(dp),events:[]},dlabel(pd)+" 주문 넣음 (지난 장)").then(function(){ toast(dlabel(pd)+" 주문표로 체결을 판정했어요. 확인하고 반영하세요."); render(); window.scrollTo({top:0,behavior:"smooth"}); }).catch(function(){});
+      pastSheet[a.id]=pd; render(); window.scrollTo({top:0,behavior:"smooth"});
       return;
     }
     if(dn&&dn.d===pd&&dn.act==="place-past"){ act="place-past"; }
@@ -2486,6 +2534,10 @@ document.addEventListener("click", function(ev){
     var uo=up.orders.map(function(o){ var c={}; for(var k in o) if(o[k]!==undefined&&k!=="big"&&k!=="orig") c[k]=o[k]; if(o.big&&o.orig!=null) c.price=o.orig; return c; });
     delete fillEdits[a.id];
     save(a,{pending:Object.assign({},up,{orders:uo})},dlabel(up.session)+" 주문을 원래 가격으로").then(function(){ toast("원래 가격 주문으로 체결을 다시 판정했어요. 확인하고 반영하세요."); render(); }).catch(function(){});
+  } else if(act==="day-sheet"){
+    var sp=a.pending; if(!sp||!infSheetOk(a,sp)) return;
+    delete fillEdits[a.id]; dayAutoTried[a.id+"|"+sp.session]=1; pastSheet[a.id]=sp.session;
+    save(a,{pending:null},dlabel(sp.session)+" 주문표 다시 보기").then(function(){ toast(dlabel(sp.session)+" 주문표예요. 실제로 넣은 대로 맞추고 '이대로 주문 넣었어요'를 누르세요."); render(); window.scrollTo({top:0,behavior:"smooth"}); }).catch(function(){ delete pastSheet[a.id]; });
   } else if(act==="cancel-pending"){
     delete fillEdits[a.id];
     var lbl=a.pending?dlabel(a.pending.session)+" 주문 기록 취소":"주문 기록 취소";
